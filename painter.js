@@ -139,13 +139,16 @@ function hslToRgb(h, s, l) {
 // had Math.random(); passing 0 keeps the function purely deterministic.
 function modulateColor(rgb, m, moodT, bgL, jitter = 0) {
   let [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
+  // Variations knobs (read directly — this is a module-level helper).
+  const _RM = (typeof window !== 'undefined' && window.RM) || {};
+  const _K = (k, d) => (typeof _RM[k] === 'number' ? _RM[k] : d);
 
   // Saturation: the original Rothko-Matisse v1 compression. This is what gives
   // the palette its noble, earthy register (terracotta, ochre, teal, dusty red)
   // instead of flat neon — the muting IS the colour identity of the work. Sleep
   // scales it, with a floor so bad days still read. (Death drains colour
-  // separately, as a fade of the whole canvas.)
-  s *= (0.55 + 0.45 * m.sleep);
+  // separately, as a fade of the whole canvas.) The 'sat' knob scales the gain.
+  s *= (0.55 + 0.45 * m.sleep) * _K('sat', 1);
 
   // Lightness: mood shifts lightness slightly
   l += (moodT - 0.5) * 0.12;
@@ -155,7 +158,7 @@ function modulateColor(rgb, m, moodT, bgL, jitter = 0) {
   h -= tempShift;
 
   // Deep sleep boosts contrast: deeper sleep → push lightness away from 0.5
-  const contrast = 0.55 + m.deepPct * 0.45;
+  const contrast = (0.55 + m.deepPct * 0.45) * _K('contrast', 1);
   l = 0.5 + (l - 0.5) * contrast;
 
   // Ensure stroke has contrast with background lightness
@@ -245,7 +248,11 @@ function samplePalette(palette, t) {
 // - moodT shifts the Rothko/Matisse boundary across the canvas (contour).
 // - |field| picks position within the palette — extrema get the saturated ends.
 function pickColorField(m, moodT, bgL, fv, rng) {
-  const useMatisse = (fv * 0.4 + 0.5) < moodT;
+  // Variations 'paletteBias' knob shifts the whole Matisse/Rothko boundary
+  // warmer (+) or cooler (−) without changing how the body moves it per day.
+  const _RM = (typeof window !== 'undefined' && window.RM) || {};
+  const _bias = typeof _RM.paletteBias === 'number' ? _RM.paletteBias : 0;
+  const useMatisse = (fv * 0.4 + 0.5) < (moodT + _bias);
   const pool = useMatisse ? MATISSE : ROTHKO;
   const t = Math.abs(fv);
   const base = samplePalette(pool, t);
@@ -263,6 +270,14 @@ function paintDay(p, day, data, W, H) {
   const m = normalizeMetrics(day, dist);
   const moodT = (m.readiness + m.sleep + m.hrv) / 3;
 
+  // === MANUAL KNOBS (variations build) ===
+  // Every knob is a gain/bias applied OVER a value that is still computed from
+  // the body. The data keeps driving the differences between days; the sliders
+  // only set the studio-level strength of each effect. K(key, default) reads
+  // window.RM, so a default of 1 (or 0 for biases) reproduces the production piece.
+  const RM = (typeof window !== 'undefined' && window.RM) || {};
+  const K = (k, d) => (typeof RM[k] === 'number' ? RM[k] : d);
+
   // Seed RNG and oil textures from body only — identical body ⇒ identical canvas.
   const seed = hashMetrics(day);
   const rng = makeRNG(seed);
@@ -270,8 +285,10 @@ function paintDay(p, day, data, W, H) {
 
   // === FRACTAL FLOW FIELD (3 octaves) ===
   // Base frequency from HRV (X) / sleep (Y). Max ~0.02 → ~3 waves across W=980.
-  const freqX = 0.004 + m.hrv  * 0.016;
-  const freqY = 0.004 + m.sleep * 0.016;
+  // Field scale: larger knob → lower frequency → bigger organic colour zones.
+  const fScale = K('fieldScale', 1);
+  const freqX = (0.004 + m.hrv  * 0.016) / fScale;
+  const freqY = (0.004 + m.sleep * 0.016) / fScale;
 
   // Base phase shifted by mood — moves bright/dark zones across the canvas.
   const phiX  = moodT * Math.PI * 2;
@@ -342,10 +359,10 @@ function paintDay(p, day, data, W, H) {
 
   // === COMPOSITION ARMATURE ===
   // Readiness tilts the whole painting: good day ↗, bad day ↘. ±45°.
-  const composeAngle = (m.readiness - 0.5) * (Math.PI / 2);
+  const composeAngle = (m.readiness - 0.5) * (Math.PI / 2) * K('tilt', 1);
   // HRV controls how much the local field direction bends strokes away from
   // composeAngle. 0 = strict alignment, 1.5 = wide fan.
-  const fieldAngleMix = m.hrv * 1.5;
+  const fieldAngleMix = m.hrv * 1.5 * K('fan', 1);
 
   // Background
   const bg = backgroundColor(moodT, m);
@@ -354,7 +371,7 @@ function paintDay(p, day, data, W, H) {
 
   // === CONTAINMENT FRAME — every mark stays inside, with an empty margin ===
   const minDim = Math.min(W, H);
-  const MARGIN = minDim * 0.085;            // even breathing-room margin around the field (~8-9%)
+  const MARGIN = minDim * 0.085 * K('margin', 1);   // even breathing-room margin (~8-9%)
   const xMax = W / 2 - MARGIN;              // safe half-extent (origin at centre)
   const yMax = H / 2 - MARGIN;
 
@@ -367,44 +384,37 @@ function paintDay(p, day, data, W, H) {
   // variability: a high-HRV (adaptive, recovered) day spreads marks across a
   // wide range of sizes; a low-HRV (rigid, stressed) day collapses them toward
   // a single nervous scale. This is the engine of the painting's diversity.
-  const sizeVar = 0.30 + m.hrv * 1.50;                               // 0.30..1.80
+  const sizeVar = (0.30 + m.hrv * 1.50) * K('sizeVar', 1);          // 0.30..1.80
 
   // Weights are scaled to the drawing buffer (which is minDim px tall at the
   // current pixel density) so marks keep their full body — thick, opaque, and
   // saturated like v1 — instead of thinning out on a high-resolution canvas.
   const wScale = minDim / 700;
 
-  // === MANUAL SCALE KNOBS (variations build) ===
-  // Each register's length is multiplied by a user-set index from the sliders.
-  // The construction logic is untouched — only the relative proportions between
-  // the three registers shift. `all` is a global multiplier over the three.
-  // Defaults are 1.0 → identical to the production piece.
-  const SC = (typeof window !== 'undefined' && window.RM_SCALE) || {};
-  const scAll    = SC.all    != null ? SC.all    : 1;
-  const scLarge  = (SC.large  != null ? SC.large  : 1) * scAll;
-  const scMedium = (SC.medium != null ? SC.medium : 1) * scAll;
-  const scSmall  = (SC.small  != null ? SC.small  : 1) * scAll;
+  // Global "Размер" scales both length and width of every register together
+  // (the whole mark grows, proportions preserved). Per-register length/width
+  // knobs ride on top of it.
+  const gSize = K('size', 1);
 
   // === THREE REGISTERS — an explicit scale hierarchy ===
   // The body speaks in three voices at once; the canvas keeps them distinct.
-  // Scales are deliberately modest and counts high: the work reads as a dense
-  // network of small marks (v1 character), not a few large gestures.
+  // Counts, lengths and widths each carry a manual gain over the data base.
   // FOUNDATION — solid colour leaves; few, mid scale; larger when recovered.
-  const nLarge   = Math.round(6 + recovery * 9);                     // 6..15
-  const lenLarge = minDim * (0.216 + m.sleepHours * 0.192) * scLarge;
-  const wLarge   = (18 + recovery * 22) * wScale;
+  const nLarge   = Math.max(0, Math.round((6 + recovery * 9) * K('cntLarge', 1)));
+  const lenLarge = minDim * (0.216 + m.sleepHours * 0.192) * K('lenLarge', 1) * gSize;
+  const wLarge   = (18 + recovery * 22) * wScale * K('wLarge', 1) * gSize;
   // MODULATION — curved gestures; the woven middle; calm heart → longer flow.
-  const nMedium   = Math.round(32 + m.readiness * 30 + m.workoutIntensity * 4);
-  const lenMedium = minDim * (0.085 + (1 - m.rhr) * 0.10) * scMedium;
-  const wMedium   = (8 + m.rhr * 10) * wScale;
+  const nMedium   = Math.max(0, Math.round((32 + m.readiness * 30 + m.workoutIntensity * 4) * K('cntMedium', 1)));
+  const lenMedium = minDim * (0.085 + (1 - m.rhr) * 0.10) * K('lenMedium', 1) * gSize;
+  const wMedium   = (8 + m.rhr * 10) * wScale * K('wMedium', 1) * gSize;
   // TREMOR — beaded dotted chains: the dense network. Many, thin, serpentine.
-  const nSmall   = Math.round(60 + agitation * 85 + densityFactor * 70);
-  const lenSmall = minDim * (0.08 + m.remPct * 0.10) * scSmall;
-  const wSmall   = (3 + agitation * 4) * wScale;
+  const nSmall   = Math.max(0, Math.round((60 + agitation * 85 + densityFactor * 70) * K('cntSmall', 1)));
+  const lenSmall = minDim * (0.08 + m.remPct * 0.10) * K('lenSmall', 1) * gSize;
+  const wSmall   = (3 + agitation * 4) * wScale * K('wSmall', 1) * gSize;
 
-  const curvatureMul  = 0.3 + m.remPct * 2.2;                        // dream sway (REM)
-  const jitterAmp     = m.restless;                                  // restless position noise
-  const splatterCount = Math.round(m.workoutIntensity * 9 + m.workoutCount * 5 + 6);
+  const curvatureMul  = (0.3 + m.remPct * 2.2) * K('curl', 1);       // dream sway (REM)
+  const jitterAmp     = m.restless * K('jitter', 1);                 // restless position noise
+  const splatterCount = Math.max(0, Math.round((m.workoutIntensity * 9 + m.workoutCount * 5 + 6) * K('splatter', 1)));
 
   // === HALTON POINT CLOUD ===
   // Returns exactly `count` points inside (W*spread) × (H*spread), centered
@@ -516,7 +526,7 @@ function paintDay(p, day, data, W, H) {
   // is HRV: an adaptive (high-HRV) body produces a wider vocabulary of marks; a
   // rigid (low-HRV) one repeats itself. Variability of the body = variability of
   // the hand — the same principle that drives size variance.
-  const typeVar = 0.35 + m.hrv * 0.6;                    // 0.35..0.95
+  const typeVar = (0.35 + m.hrv * 0.6) * K('typeVar', 1);           // 0.35..0.95
   const FOUND_BRUSHES = ['filbertLarge', 'flatLarge', 'impasto'];
   const MOD_BRUSHES   = ['filbertMedium', 'filbertLarge', 'knifeSmall'];
   const TREM_BRUSHES  = ['knifeSmall', 'filbertMedium', 'knifeSmall'];
@@ -583,7 +593,7 @@ function paintDay(p, day, data, W, H) {
 
   // === IMPASTO ACCENTS — quick sleep onset: immediate, thick, confident dabs ===
   oil.pick('impasto');
-  const impastoCount = 3 + Math.floor(m.workoutIntensity * 0.6 + (1 - m.latency) * 6);
+  const impastoCount = Math.max(0, Math.round((3 + m.workoutIntensity * 0.6 + (1 - m.latency) * 6) * K('impasto', 1)));
   const cand = innerCloud(Math.max(impastoCount * 12, 80), 2999, xMax * 0.88, yMax * 0.88);
   const ranked = cand.map(c => ({ c, f: fieldVal(c.x, c.y) }))
                      .sort((a, b) => b.f - a.f)

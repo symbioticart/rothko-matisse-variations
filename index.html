@@ -295,6 +295,22 @@
       opacity: 0.5;
       margin-bottom: 12px;
     }
+    .panel-body {
+      max-height: 56vh;
+      overflow-y: auto;
+      padding-right: 6px;
+      margin-right: -6px;
+    }
+    .panel-body::-webkit-scrollbar { width: 4px; }
+    .panel-body::-webkit-scrollbar-thumb { background: rgba(0,0,0,0.15); border-radius: 4px; }
+    .knob-group {
+      font-size: 7.5px;
+      letter-spacing: 0.2em;
+      text-transform: uppercase;
+      opacity: 0.4;
+      margin: 13px 0 8px;
+    }
+    .knob-group:first-child { margin-top: 2px; }
     .knob { margin-bottom: 11px; }
     .knob:last-of-type { margin-bottom: 6px; }
     .knob-row {
@@ -412,29 +428,12 @@
     <div class="info-line" id="infoLine"></div>
   </div>
 
-  <!-- Manual scale knobs -->
+  <!-- Manual knobs -->
   <div class="panel" id="panel">
     <button class="panel-toggle" id="panelToggle" title="Свернуть">–</button>
-    <div class="panel-title">Масштаб мазков</div>
-    <div class="panel-body" id="panelBody">
-      <div class="knob">
-        <div class="knob-row"><span>Все</span><span class="val" id="valAll">1.00</span></div>
-        <input type="range" id="scAll" min="0.25" max="3" step="0.05" value="1">
-      </div>
-      <div class="knob">
-        <div class="knob-row"><span>Крупные</span><span class="val" id="valLarge">1.00</span></div>
-        <input type="range" id="scLarge" min="0.25" max="3" step="0.05" value="1">
-      </div>
-      <div class="knob">
-        <div class="knob-row"><span>Средние</span><span class="val" id="valMedium">1.00</span></div>
-        <input type="range" id="scMedium" min="0.25" max="3" step="0.05" value="1">
-      </div>
-      <div class="knob">
-        <div class="knob-row"><span>Мелкие</span><span class="val" id="valSmall">1.00</span></div>
-        <input type="range" id="scSmall" min="0.25" max="3" step="0.05" value="1">
-      </div>
-      <button class="panel-reset" id="panelReset">Сбросить</button>
-    </div>
+    <div class="panel-title">Параметры</div>
+    <div class="panel-body" id="panelBody"></div>
+    <button class="panel-reset" id="panelReset">Сбросить всё</button>
   </div>
 
   <!-- p5.js core -->
@@ -456,14 +455,53 @@
     let p5Instance = null;
     let pendingRepaint = false;
 
-    // === Manual scale knobs ===
-    // window.RM_SCALE is read by painter.js. Persisted in localStorage. Changing a
-    // slider only rescales a register's length — the construction logic is intact.
-    const SCALE_KEYS = ['all', 'large', 'medium', 'small'];
-    window.RM_SCALE = { all: 1, large: 1, medium: 1, small: 1 };
+    // === Manual knobs ===
+    // window.RM is read by painter.js. Each knob is a gain/bias OVER a value the
+    // body still computes — defaults reproduce the production piece. Persisted in
+    // localStorage; live re-render on change.
+    const KNOBS = [
+      { group: 'Размер', items: [
+        { k: 'size',     label: 'Размер (всё)',     min: 0.25, max: 3, step: 0.05, def: 1 },
+        { k: 'lenLarge', label: 'Длина · крупные',  min: 0.25, max: 3, step: 0.05, def: 1 },
+        { k: 'lenMedium',label: 'Длина · средние',  min: 0.25, max: 3, step: 0.05, def: 1 },
+        { k: 'lenSmall', label: 'Длина · мелкие',   min: 0.25, max: 3, step: 0.05, def: 1 },
+        { k: 'wLarge',   label: 'Толщина · крупные',min: 0.25, max: 3, step: 0.05, def: 1 },
+        { k: 'wMedium',  label: 'Толщина · средние',min: 0.25, max: 3, step: 0.05, def: 1 },
+        { k: 'wSmall',   label: 'Толщина · мелкие', min: 0.25, max: 3, step: 0.05, def: 1 },
+      ]},
+      { group: 'Плотность', items: [
+        { k: 'cntLarge', label: 'Крупные',  min: 0, max: 3, step: 0.05, def: 1 },
+        { k: 'cntMedium',label: 'Средние',  min: 0, max: 3, step: 0.05, def: 1 },
+        { k: 'cntSmall', label: 'Мелкие',   min: 0, max: 3, step: 0.05, def: 1 },
+      ]},
+      { group: 'Форма', items: [
+        { k: 'curl',     label: 'Кривизна',          min: 0, max: 3,   step: 0.05, def: 1 },
+        { k: 'sizeVar',  label: 'Разброс размеров',  min: 0, max: 2.5, step: 0.05, def: 1 },
+        { k: 'typeVar',  label: 'Разнообразие',      min: 0, max: 1.6, step: 0.05, def: 1 },
+        { k: 'fan',      label: 'Веер (разлёт)',     min: 0, max: 2.5, step: 0.05, def: 1 },
+        { k: 'jitter',   label: 'Нервозность',       min: 0, max: 3,   step: 0.05, def: 1 },
+      ]},
+      { group: 'Композиция', items: [
+        { k: 'tilt',       label: 'Наклон',        min: 0,   max: 2, step: 0.05, def: 1 },
+        { k: 'margin',     label: 'Поля',          min: 0.2, max: 3, step: 0.05, def: 1 },
+        { k: 'fieldScale', label: 'Масштаб поля',  min: 0.3, max: 3, step: 0.05, def: 1 },
+      ]},
+      { group: 'Цвет', items: [
+        { k: 'sat',         label: 'Насыщенность',   min: 0,    max: 1.6, step: 0.05, def: 1 },
+        { k: 'paletteBias', label: 'Сдвиг палитры',  min: -0.4, max: 0.4, step: 0.02, def: 0 },
+        { k: 'contrast',    label: 'Контраст',       min: 0.4,  max: 1.8, step: 0.05, def: 1 },
+      ]},
+      { group: 'Текстура', items: [
+        { k: 'splatter', label: 'Брызги',   min: 0, max: 4, step: 0.1, def: 1 },
+        { k: 'impasto',  label: 'Пастоз',   min: 0, max: 4, step: 0.1, def: 1 },
+      ]},
+    ];
+
+    window.RM = {};
+    KNOBS.forEach(g => g.items.forEach(it => { window.RM[it.k] = it.def; }));
     try {
-      const saved = JSON.parse(localStorage.getItem('rm_scale') || '{}');
-      for (const k of SCALE_KEYS) if (typeof saved[k] === 'number') window.RM_SCALE[k] = saved[k];
+      const saved = JSON.parse(localStorage.getItem('rm_knobs') || '{}');
+      for (const k in saved) if (typeof saved[k] === 'number') window.RM[k] = saved[k];
     } catch (e) {}
 
     function repaint() {
@@ -471,27 +509,42 @@
       if (p5Instance) p5Instance.redraw();
     }
 
-    function initKnobs() {
-      const ids = { all: 'scAll', large: 'scLarge', medium: 'scMedium', small: 'scSmall' };
-      const vals = { all: 'valAll', large: 'valLarge', medium: 'valMedium', small: 'valSmall' };
-      const sync = (k) => {
-        const v = window.RM_SCALE[k];
-        document.getElementById(ids[k]).value = v;
-        document.getElementById(vals[k]).textContent = (+v).toFixed(2);
-      };
-      for (const k of SCALE_KEYS) {
-        sync(k);
-        document.getElementById(ids[k]).addEventListener('input', (e) => {
-          window.RM_SCALE[k] = parseFloat(e.target.value);
-          document.getElementById(vals[k]).textContent = window.RM_SCALE[k].toFixed(2);
-          localStorage.setItem('rm_scale', JSON.stringify(window.RM_SCALE));
-          repaint();
-        });
+    function buildPanel() {
+      const body = document.getElementById('panelBody');
+      body.innerHTML = '';
+      for (const g of KNOBS) {
+        const h = document.createElement('div');
+        h.className = 'knob-group';
+        h.textContent = g.group;
+        body.appendChild(h);
+        for (const it of g.items) {
+          const wrap = document.createElement('div'); wrap.className = 'knob';
+          const row = document.createElement('div'); row.className = 'knob-row';
+          const lab = document.createElement('span'); lab.textContent = it.label;
+          const val = document.createElement('span'); val.className = 'val';
+          val.textContent = (+window.RM[it.k]).toFixed(2);
+          row.appendChild(lab); row.appendChild(val);
+          const inp = document.createElement('input');
+          inp.type = 'range'; inp.min = it.min; inp.max = it.max; inp.step = it.step;
+          inp.value = window.RM[it.k];
+          inp.addEventListener('input', (e) => {
+            window.RM[it.k] = parseFloat(e.target.value);
+            val.textContent = window.RM[it.k].toFixed(2);
+            localStorage.setItem('rm_knobs', JSON.stringify(window.RM));
+            repaint();
+          });
+          wrap.appendChild(row); wrap.appendChild(inp);
+          body.appendChild(wrap);
+        }
       }
+    }
+
+    function initKnobs() {
+      buildPanel();
       document.getElementById('panelReset').addEventListener('click', () => {
-        window.RM_SCALE = { all: 1, large: 1, medium: 1, small: 1 };
-        localStorage.setItem('rm_scale', JSON.stringify(window.RM_SCALE));
-        SCALE_KEYS.forEach(sync);
+        KNOBS.forEach(g => g.items.forEach(it => { window.RM[it.k] = it.def; }));
+        localStorage.setItem('rm_knobs', JSON.stringify(window.RM));
+        buildPanel();
         repaint();
       });
       document.getElementById('panelToggle').addEventListener('click', () => {
